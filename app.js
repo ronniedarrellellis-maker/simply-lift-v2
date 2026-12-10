@@ -57,5 +57,46 @@ function commonValidationTests(){
 }
 
 $('run-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=commonValidationTests();$('validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+// Phase 10C.2D.3C: pure document validation. Timestamp constructor supplied by caller.
+const libraryValidation = (()=>{
+ const v=validation, fail=message=>({ok:false,message}), pass=()=>({ok:true});
+ const exact=(o,keys)=>o!==null&&typeof o==='object'&&(Object.getPrototypeOf(o)===Object.prototype||Object.getPrototypeOf(o)===null)&&Reflect.ownKeys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
+ const pair=x=>typeof x==='string'&&/^[A-Za-z0-9]{20}_[A-Za-z0-9]{20}$/.test(x);
+ const refs=(a,check)=>Array.isArray(a)&&Array.from(a).every(check)&&new Set(a).size===a.length;
+ function record(kind,id,d,Timestamp){
+  if(!['exercise','scheme'].includes(kind)||!v.id(id).ok)return fail('Invalid document kind or ID.');
+  const keys=['name','nameNormalized','routineIds','workingWeightIds','createdAt','updatedAt',...(kind==='exercise'?['defaultWeight','defaultIncrement']:['setsReps'])];
+  if(!exact(d,keys))return fail('Incorrect fields.');
+  const n=v.name(d.name);if(!n.ok||n.value.name!==d.name||n.value.nameNormalized!==d.nameNormalized)return fail('Invalid canonical name.');
+  if(kind==='exercise'&&(!v.storedWeight(d.defaultWeight).ok||!v.storedWeight(d.defaultIncrement).ok))return fail('Invalid defaults.');
+  if(kind==='scheme'){const p=v.prescription(d.setsReps);if(!p.ok||p.value!==d.setsReps)return fail('Invalid prescription.');}
+  if(!refs(d.routineIds,x=>v.id(x).ok)||!refs(d.workingWeightIds,x=>pair(x)&&(kind==='exercise'?x.slice(0,20):x.slice(21))===id))return fail('Invalid reference array.');
+  const stamp=t=>typeof Timestamp==='function'&&t instanceof Timestamp&&Number.isInteger(t.seconds)&&t.seconds>=-62135596800&&t.seconds<=253402300799&&Number.isInteger(t.nanoseconds)&&t.nanoseconds>=0&&t.nanoseconds<1000000000;
+  if(!stamp(d.createdAt)||!stamp(d.updatedAt))return fail('Invalid timestamps.');
+  if(d.updatedAt.seconds<d.createdAt.seconds||(d.updatedAt.seconds===d.createdAt.seconds&&d.updatedAt.nanoseconds<d.createdAt.nanoseconds))return fail('Timestamp order invalid.');
+  return pass();
+ }
+ function reservation(kind,key,d,name){if(!['exercise','scheme'].includes(kind))return fail('Invalid kind.');const field=kind+'Id',r=v.reservation(name);return exact(d,[field])&&v.id(d[field]).ok&&r.ok&&r.value===key?pass():fail('Invalid reservation.');}
+ return Object.freeze({record,reservation});
+})();
+function libraryValidationTests(){
+ class SyntheticTimestamp{constructor(seconds,nanoseconds=0){this.seconds=seconds;this.nanoseconds=nanoseconds;}}
+ const a='A'.repeat(20),b='B'.repeat(20),c='C'.repeat(20),t=new SyntheticTimestamp(100),u=new SyntheticTimestamp(101),base={name:'Bench Press',nameNormalized:'bench press',routineIds:[c],workingWeightIds:[a+'_'+b],createdAt:t,updatedAt:u};
+ const cases=[],test=(label,fn,expected)=>cases.push({label,fn,expected});
+ for(const kind of ['exercise','scheme']){
+ const id=kind==='exercise'?a:b,d={...base,...(kind==='exercise'?{defaultWeight:155,defaultIncrement:5}:{setsReps:'4 x 6'})};
+ const check=(label,x,ok,docId=id)=>test(kind+' — '+label,()=>libraryValidation.record(kind,docId,x,SyntheticTimestamp).ok,ok);
+ check('valid document',d,true);check('empty references',{...d,routineIds:[],workingWeightIds:[]},true);
+ for(const k of Object.keys(d)){const x={...d};delete x[k];check('missing '+k,x,false);}
+ for(const [label,patch] of [['extra field',{extra:1}],['untrimmed name',{name:' Bench Press'}],['wrong normalized name',{nameNormalized:'Bench Press'}],['blank name',{name:''}],['nontext name',{name:5}],['routine array type',{routineIds:c}],['duplicate routines',{routineIds:[c,c]}],['invalid routine ID',{routineIds:['bad']}],['sparse routine array',{routineIds:Array(1)}],['pair array type',{workingWeightIds:null}],['duplicate pairs',{workingWeightIds:[a+'_'+b,a+'_'+b]}],['malformed pair',{workingWeightIds:['bad']}],['wrong pair owner',{workingWeightIds:[c+'_'+c]}],['plain timestamp',{createdAt:{seconds:100,nanoseconds:0}}],['null timestamp',{updatedAt:null}],['reversed timestamps',{updatedAt:new SyntheticTimestamp(99)}],['nanosecond order',{createdAt:new SyntheticTimestamp(100,2),updatedAt:new SyntheticTimestamp(100,1)}],['invalid nanoseconds',{updatedAt:new SyntheticTimestamp(101,1e9)}]])check(label,{...d,...patch},false);
+ check('equal timestamps',{...d,updatedAt:t},true);check('invalid document ID',d,false,'bad');check('null document',null,false);
+ if(kind==='exercise'){for(const field of ['defaultWeight','defaultIncrement']){for(const x of [-5,2.5,7,10005,'5',null])check(field+' rejects '+String(x),{...d,[field]:x},false);for(const x of [0,10000])check(field+' accepts '+x,{...d,[field]:x},true);}}else{for(const x of ['', ' 4 x 6','a'.repeat(101),null,'a\nb'])check('invalid prescription '+JSON.stringify(x),{...d,setsReps:x},false);check('free text prescription',{...d,setsReps:'3 × 8–12'},true);}
+ const key='n_bench%20press',r={[kind+'Id']:id};
+ for(const [label,k,x,n,ok] of [['valid reservation',key,r,'Bench Press',true],['wrong key','n_wrong',r,'Bench Press',false],['extra field',key,{...r,extra:1},'Bench Press',false],['missing field',key,{},'Bench Press',false],['invalid reference',key,{[kind+'Id']:'bad'},'Bench Press',false],['wrong name',key,r,'Squat',false]])test(kind+' — '+label,()=>libraryValidation.reservation(kind,k,x,n).ok,ok);
+ }
+ return cases.map(c=>{try{return {label:c.label,passed:Object.is(c.fn(),c.expected)};}catch{return {label:c.label,passed:false};}});
+}
+
+$('run-library-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=libraryValidationTests();$('library-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('library-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 function boot(){connection();void prepareCache();void init();}
 if(location.pathname.startsWith('/simply-lift-v2/'))boot();else{$('login-status').textContent='Incorrect deployment path. Use /simply-lift-v2/.';$('cache-status').textContent='Cache registration blocked.';}
