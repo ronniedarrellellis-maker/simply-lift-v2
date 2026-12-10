@@ -4,18 +4,64 @@ const config={apiKey:'AIzaSyBUB9eVwqBjgqZmSsGolDwUsBwMSjuDJ7U',authDomain:'simpl
 const tabs=[...document.querySelectorAll('nav button')];
 let auth,sdk,busy=false,starting=false,unsubscribe;
 function page(name){for(const t of tabs){const active=t.dataset.page===name;$(t.dataset.page).hidden=!active;if(active)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');}window.scrollTo(0,0);}
-function render(user){$('login').hidden=!!user;$('main-navigation').hidden=!user;$('account-email').textContent=user?.email||'';$('firebase-status').textContent='Not verified in this session.';if(user){$('password').value='';page('workout');}else for(const t of tabs)$(t.dataset.page).hidden=true;}
+let firebaseApp, gateEpoch=0, gateAllowed=false, gateTimer, gateUser=null;
+function lockGate(user,message){
+ gateAllowed=false; $('main-navigation').hidden=true;
+ for(const t of tabs) $(t.dataset.page).hidden=true;
+ $('login').hidden=!!user; $('authorization-gate').hidden=!user;
+ $('gate-email').textContent=user?.email||''; $('gate-status').textContent=message;
+ $('gate-retry').disabled=!user||!navigator.onLine;
+}
+function render(user){
+ gateEpoch++; clearTimeout(gateTimer); gateUser=user;
+ $('account-email').textContent=user?.email||''; $('firebase-status').textContent='Not verified in this session.';
+ lockGate(user,'Checking private authorization…');
+ if(user){$('password').value='';void checkAuthorization();}
+}
+async function checkAuthorization(){
+ const user=auth?.currentUser, epoch=++gateEpoch; const previous=tabs.find(t=>t.getAttribute('aria-current')==='page')?.dataset.page||'workout'; clearTimeout(gateTimer);
+ if(!user){lockGate(null,'');return;}
+ lockGate(user,navigator.onLine?'Checking private authorization…':'Offline — authorization cannot be verified. Reconnect and retry.');
+ if(!navigator.onLine)return;
+ const current=()=>epoch===gateEpoch&&auth?.currentUser===user&&navigator.onLine;
+ let timer;
+ try{
+  const result=await Promise.race([(async()=>{
+   const fs=await import('https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js');
+   if(!current())return null;
+   const snap=await fs.getDocFromServer(fs.doc(fs.getFirestore(firebaseApp),'authorizedUsers',user.uid));
+   if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('Unverified snapshot');
+   if(!snap.exists())return 'missing';
+   const data=snap.data();
+   if(!systemValidation.authorization(snap.id,data,fs.Timestamp).ok||snap.id!==user.uid)return 'invalid';
+   return data.enabled?'enabled':'disabled';
+  })(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Verification timeout')),15000);})]);
+  if(!current())return;
+  if(result==='enabled'){
+   gateAllowed=true; $('authorization-gate').hidden=true; $('main-navigation').hidden=false;
+   $('authorization-status').textContent='Private authorization verified. Account initialization is not available in this release.';page(previous);
+  }else lockGate(user,({missing:'This account has not been authorized. Contact the administrator.',invalid:'Invalid authorization record. Contact the administrator.',disabled:'Account authorization is disabled. Contact the administrator.'})[result]||'Authorization verification unavailable. Retry.');
+ }catch{if(current())lockGate(user,'Authorization verification unavailable. Reconnect or retry.');}
+ finally{clearTimeout(timer);if(current())gateTimer=setTimeout(()=>{if(document.visibilityState==='visible')void checkAuthorization();},120000);}
+}
+$('gate-retry').addEventListener('click',()=>void checkAuthorization());
+$('gate-sign-out').addEventListener('click',()=> $('sign-out').click());
+$('authorization-refresh').addEventListener('click',()=>void checkAuthorization());
+window.addEventListener('offline',()=>{gateEpoch++;clearTimeout(gateTimer);lockGate(auth?.currentUser,'Offline — authorization cannot be verified. Reconnect and retry.');});
+window.addEventListener('online',()=>{if(auth?.currentUser)void checkAuthorization();});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&auth?.currentUser)void checkAuthorization();else if(document.visibilityState==='hidden'){gateEpoch++;clearTimeout(gateTimer);lockGate(auth?.currentUser,'Authorization will be rechecked on return.');}});
+window.addEventListener('pageshow',e=>{if(e.persisted&&auth?.currentUser)void checkAuthorization();});
 function controls(){ $('sign-in').disabled=$('forgot-password').disabled=!auth||busy||!navigator.onLine; }
 function connection(){ $('connection-status').textContent=navigator.onLine?'Network available':'Offline — server operations unavailable';controls(); }
 for(const event of ['online','offline'])window.addEventListener(event,connection);
-for(const t of tabs)t.addEventListener('click',()=>{if(auth?.currentUser)page(t.dataset.page);});
+for(const t of tabs)t.addEventListener('click',()=>{if(gateAllowed&&auth?.currentUser)page(t.dataset.page);});
 $('toggle-password').addEventListener('click',()=>{const show=$('password').type==='password';$('password').type=show?'text':'password';$('toggle-password').textContent=show?'Hide':'Show';$('toggle-password').setAttribute('aria-pressed',String(show));});
-async function init(){if(starting)return;starting=true;$('retry-auth').hidden=true;try{const appSDK=await import('https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js');sdk=await import('https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js');const app=appSDK.getApps().find(a=>a.name==='simply-lift-v2')||appSDK.initializeApp(config,'simply-lift-v2');if(app.options.projectId!==config.projectId)throw Error('Wrong project');auth=sdk.getAuth(app);await auth.authStateReady();unsubscribe?.();unsubscribe=sdk.onAuthStateChanged(auth,render);render(auth.currentUser);$('login-status').textContent='Sign in to the V2 development preview.';}catch{auth=undefined;render(null);$('login-status').textContent='Unable to connect. Reconnect and retry.';$('retry-auth').hidden=false;}finally{starting=false;controls();}}
+async function init(){if(starting)return;starting=true;$('retry-auth').hidden=true;try{const appSDK=await import('https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js');sdk=await import('https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js');const app=appSDK.getApps().find(a=>a.name==='simply-lift-v2')||appSDK.initializeApp(config,'simply-lift-v2');if(app.options.projectId!==config.projectId)throw Error('Wrong project');firebaseApp=app;auth=sdk.getAuth(app);await auth.authStateReady();unsubscribe?.();unsubscribe=sdk.onAuthStateChanged(auth,render);$('login-status').textContent='Sign in to the V2 development preview.';}catch{auth=undefined;render(null);$('login-status').textContent='Unable to connect. Reconnect and retry.';$('retry-auth').hidden=false;}finally{starting=false;controls();}}
 $('retry-auth').addEventListener('click',init);
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();if(!auth||busy||!navigator.onLine)return;busy=true;controls();$('login-status').textContent='Signing in…';try{await sdk.signInWithEmailAndPassword(auth,$('email').value.trim(),$('password').value);$('password').value='';}catch{$('login-status').textContent='Unable to sign in. Check credentials and connection.';}finally{busy=false;controls();}});
 $('forgot-password').addEventListener('click',async()=>{if(!auth||busy||!navigator.onLine)return;const email=$('email');if(!email.value.trim()||!email.checkValidity()){ $('login-status').textContent='Enter a valid email address.';return;}if(!confirm('Send a password reset email to '+email.value.trim()+'?'))return;busy=true;controls();const generic='If an account exists, a password reset email will be sent.';try{await sdk.sendPasswordResetEmail(auth,email.value.trim());$('login-status').textContent=generic;}catch(e){$('login-status').textContent=e.code==='auth/user-not-found'?generic:'Unable to request password reset. Try again later.';}finally{busy=false;controls();}});
-$('sign-out').addEventListener('click',async()=>{if(!auth||!confirm('Sign out of Simply Lift V2?'))return;$('sign-out').disabled=true;try{await sdk.signOut(auth);$('login-form').reset();$('password').type='password';$('toggle-password').textContent='Show';$('toggle-password').setAttribute('aria-pressed','false');$('login-status').textContent='Signed out of V2.';}catch{$('account-status').textContent='Unable to sign out. Try again.';}finally{$('sign-out').disabled=false;}});
-$('verify').addEventListener('click',async()=>{const user=auth?.currentUser;if(!user||!navigator.onLine){$('firebase-status').textContent='Online sign-in required.';return;}$('verify').disabled=true;try{const token=await user.getIdTokenResult(true);if(auth.currentUser!==user)return;const valid=token.claims.aud===config.projectId&&token.claims.iss==='https://securetoken.google.com/'+config.projectId;$('firebase-status').textContent=valid?'V2 Firebase Authentication verified. Firestore not accessed.':'Unexpected token project. Stop testing.';}catch{$('firebase-status').textContent='Verification failed. Reconnect and retry.';}finally{$('verify').disabled=false;}});
+$('sign-out').addEventListener('click',async()=>{if(!auth||!confirm('Sign out of Simply Lift V2?'))return;$('sign-out').disabled=true;$('gate-sign-out').disabled=true;gateEpoch++;clearTimeout(gateTimer);lockGate(auth.currentUser,'Signing out…');try{await sdk.signOut(auth);$('login-form').reset();$('password').type='password';$('toggle-password').textContent='Show';$('toggle-password').setAttribute('aria-pressed','false');$('login-status').textContent='Signed out of V2.';}catch{lockGate(auth.currentUser,'Unable to sign out. Try again.');}finally{$('sign-out').disabled=false;$('gate-sign-out').disabled=false;}});
+$('verify').addEventListener('click',async()=>{const user=auth?.currentUser;if(!user||!navigator.onLine){$('firebase-status').textContent='Online sign-in required.';return;}$('verify').disabled=true;try{const token=await user.getIdTokenResult(true);if(auth.currentUser!==user)return;const valid=token.claims.aud===config.projectId&&token.claims.iss==='https://securetoken.google.com/'+config.projectId;$('firebase-status').textContent=valid?'V2 Firebase Authentication verified. Authentication token verified.':'Unexpected token project. Stop testing.';}catch{$('firebase-status').textContent='Verification failed. Reconnect and retry.';}finally{$('verify').disabled=false;}});
 async function prepareCache(){if('serviceWorker' in navigator){try{const reg=await navigator.serviceWorker.register('./sw.js',{scope:'./'});if(new URL(reg.scope).pathname!=='/simply-lift-v2/')throw Error('Unexpected scope');await Promise.race([navigator.serviceWorker.ready,new Promise((_,reject)=>setTimeout(()=>reject(Error("Cache activation timed out")),10000))]);$('cache-status').textContent='V2 application cache ready';}catch{$('cache-status').textContent='V2 application cache unavailable';}}else $('cache-status').textContent='Application cache unsupported';}
 // Phase 10C.2D.3B: pure common validators; no database access.
 const validation = (() => {
@@ -56,7 +102,7 @@ function commonValidationTests(){
   return cases.map(c=>{try{return {label:c.label,passed:Object.is(c.fn(),c.expected)};}catch{return {label:c.label,passed:false};}});
 }
 
-$('run-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=commonValidationTests();$('validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+$('run-validation').addEventListener('click',()=>{if(!gateAllowed||!auth?.currentUser)return;const results=commonValidationTests();$('validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 // Phase 10C.2D.3C: pure document validation. Timestamp constructor supplied by caller.
 const libraryValidation = (()=>{
  const v=validation, fail=message=>({ok:false,message}), pass=()=>({ok:true});
@@ -97,7 +143,7 @@ function libraryValidationTests(){
  return cases.map(c=>{try{return {label:c.label,passed:Object.is(c.fn(),c.expected)};}catch{return {label:c.label,passed:false};}});
 }
 
-$('run-library-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=libraryValidationTests();$('library-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('library-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+$('run-library-validation').addEventListener('click',()=>{if(!gateAllowed||!auth?.currentUser)return;const results=libraryValidationTests();$('library-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('library-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 // Phase 10C.2D.3D: pure routine and schedule document validation.
 const routineValidation=(()=>{
  const v=validation, fail=message=>({ok:false,message}), pass=()=>({ok:true});
@@ -126,7 +172,7 @@ function routineValidationTests(){
  const key='n_upper%20body%20a',res={routineId:c};for(const [label,k,d,n,ok] of [['valid',key,res,r.name,true],['wrong key','n_wrong',res,r.name,false],['extra field',key,{...res,extra:1},r.name,false],['missing field',key,{},r.name,false],['invalid reference',key,{routineId:'bad'},r.name,false],['wrong name',key,res,'Lower Body A',false]])test('Reservation — '+label,()=>routineValidation.reservation(k,d,n).ok,ok);
  return cases.map(c=>{try{return {label:c.label,passed:Object.is(c.fn(),c.expected)};}catch{return {label:c.label,passed:false};}});
 }
-$('run-routine-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=routineValidationTests();$('routine-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('routine-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+$('run-routine-validation').addEventListener('click',()=>{if(!gateAllowed||!auth?.currentUser)return;const results=routineValidationTests();$('routine-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('routine-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 
 const workingWeightValidation=(()=>{
  const days=Object.freeze(['monday','tuesday','wednesday','thursday','friday','saturday','sunday']);
@@ -162,7 +208,7 @@ function workingWeightValidationTests(){
  check('equal timestamps',{...d,updatedAt:t},true);for(const [label,patch] of [['plain timestamp',{createdAt:{seconds:100,nanoseconds:0}}],['null timestamp',{updatedAt:null}],['reversed timestamps',{updatedAt:new SyntheticTimestamp(99)}],['nanosecond order',{createdAt:new SyntheticTimestamp(100,2),updatedAt:new SyntheticTimestamp(100,1)}],['invalid nanoseconds',{updatedAt:new SyntheticTimestamp(101,1e9)}],['invalid seconds',{updatedAt:new SyntheticTimestamp(253402300800)}]])check(label,{...d,...patch},false);
  return cases.map(c=>{try{return {label:c.label,passed:Object.is(c.fn(),c.expected)};}catch{return {label:c.label,passed:false};}});
 }
-$('run-weight-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=workingWeightValidationTests();$('weight-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('weight-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+$('run-weight-validation').addEventListener('click',()=>{if(!gateAllowed||!auth?.currentUser)return;const results=workingWeightValidationTests();$('weight-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('weight-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 
 // Phase 10C.2D.3F: structural checks only; no authorization decision or database access.
 const systemValidation=(()=>{
@@ -191,7 +237,7 @@ function systemValidationTests(){
  for(const x of ['A','A'.repeat(128),'custom_uid-1'])ac('valid UID '+x,a,true,x);for(const x of ['', 'A'.repeat(129),'a/b',' a','a\n','a\u0000b','.','..','__reserved__',null,1,'\uD800'])ac('invalid UID '+JSON.stringify(x),a,false,x);
  return cases.map(c=>{try{return {label:c.label,passed:Object.is(c.fn(),c.expected)};}catch{return {label:c.label,passed:false};}});
 }
-$('run-system-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=systemValidationTests();$('system-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('system-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+$('run-system-validation').addEventListener('click',()=>{if(!gateAllowed||!auth?.currentUser)return;const results=systemValidationTests();$('system-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('system-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 
 // Phase 3G: pure audit of a complete, single-account, ready-state snapshot.
 const relationshipValidation=(()=>{
@@ -271,7 +317,7 @@ function relationshipValidationTests(){
  test('No deletion with pending prior week',()=>{const s=unused();s.workingWeights[P].weekStart='2026-11-30';return !del(s,'workingWeights',P);});test('No deletion with invalid snapshot',()=>{const s=unused();delete s.exerciseNames.n_bench;return !del(s,'workingWeights',P);});test('No singleton deletion',()=>!del(fixture(),'system','state'));test('No missing target deletion',()=>!del(fixture(),'routines',D));
  return results;
 }
-$('run-relationship-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=relationshipValidationTests();$('relationship-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('relationship-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+$('run-relationship-validation').addEventListener('click',()=>{if(!gateAllowed||!auth?.currentUser)return;const results=relationshipValidationTests();$('relationship-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('relationship-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 
 function boot(){connection();void prepareCache();void init();}
 if(location.pathname.startsWith('/simply-lift-v2/'))boot();else{$('login-status').textContent='Incorrect deployment path. Use /simply-lift-v2/.';$('cache-status').textContent='Cache registration blocked.';}
