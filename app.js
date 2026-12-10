@@ -98,5 +98,35 @@ function libraryValidationTests(){
 }
 
 $('run-library-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=libraryValidationTests();$('library-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('library-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+// Phase 10C.2D.3D: pure routine and schedule document validation.
+const routineValidation=(()=>{
+ const v=validation, fail=message=>({ok:false,message}), pass=()=>({ok:true});
+ const days=Object.freeze(['monday','tuesday','wednesday','thursday','friday','saturday','sunday']);
+ const exact=(o,keys)=>o!==null&&typeof o==='object'&&(Object.getPrototypeOf(o)===Object.prototype||Object.getPrototypeOf(o)===null)&&Reflect.ownKeys(o).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(o,k));
+ function timestamps(d,T){const valid=t=>typeof T==='function'&&t instanceof T&&Number.isInteger(t.seconds)&&t.seconds>=-62135596800&&t.seconds<=253402300799&&Number.isInteger(t.nanoseconds)&&t.nanoseconds>=0&&t.nanoseconds<1e9;return valid(d.createdAt)&&valid(d.updatedAt)&&(d.updatedAt.seconds>d.createdAt.seconds||(d.updatedAt.seconds===d.createdAt.seconds&&d.updatedAt.nanoseconds>=d.createdAt.nanoseconds));}
+ function record(id,d,T){if(!v.id(id).ok||!exact(d,['name','nameNormalized','items','createdAt','updatedAt']))return fail('Invalid routine structure.');const n=v.name(d.name);if(!n.ok||n.value.name!==d.name||n.value.nameNormalized!==d.nameNormalized)return fail('Invalid routine name.');if(!Array.isArray(d.items)||!d.items.length)return fail('At least one exercise is required.');const seen=new Set();for(const item of d.items){if(!exact(item,['exerciseId','schemeId'])||!v.id(item.exerciseId).ok||!v.id(item.schemeId).ok||seen.has(item.exerciseId))return fail('Invalid or duplicate routine exercise.');seen.add(item.exerciseId);}return timestamps(d,T)?pass():fail('Invalid timestamps.');}
+ function reservation(key,d,name){const r=v.reservation(name);return exact(d,['routineId'])&&v.id(d.routineId).ok&&r.ok&&r.value===key?pass():fail('Invalid routine reservation.');}
+ function schedule(id,d,T){return id==='weekly'&&exact(d,[...days,'createdAt','updatedAt'])&&days.every(k=>d[k]===null||v.id(d[k]).ok)&&timestamps(d,T)?pass():fail('Invalid weekly schedule.');}
+ return Object.freeze({record,reservation,schedule});
+})();
+function routineValidationTests(){
+ class SyntheticTimestamp{constructor(seconds,nanoseconds=0){this.seconds=seconds;this.nanoseconds=nanoseconds;}}
+ const a='A'.repeat(20),b='B'.repeat(20),c='C'.repeat(20),t=new SyntheticTimestamp(100),u=new SyntheticTimestamp(101),r={name:'Upper Body A',nameNormalized:'upper body a',items:[{exerciseId:a,schemeId:b}],createdAt:t,updatedAt:u},s={monday:c,tuesday:null,wednesday:null,thursday:c,friday:null,saturday:null,sunday:null,createdAt:t,updatedAt:u};
+ const cases=[],test=(label,fn,expected)=>cases.push({label,fn,expected});
+ const rc=(label,d,ok,id=c)=>test('Routine — '+label,()=>routineValidation.record(id,d,SyntheticTimestamp).ok,ok),sc=(label,d,ok,id='weekly')=>test('Schedule — '+label,()=>routineValidation.schedule(id,d,SyntheticTimestamp).ok,ok);
+ rc('valid',r,true);rc('same scheme for distinct exercises',{...r,items:[...r.items,{exerciseId:c,schemeId:b}]},true);rc('different order',{...r,items:[{exerciseId:c,schemeId:b},...r.items]},true);
+ for(const k of Object.keys(r)){const d={...r};delete d[k];rc('missing '+k,d,false);}
+ for(const [label,patch] of [['extra field',{extra:1}],['blank name',{name:''}],['untrimmed name',{name:' Upper Body A'}],['wrong normalized name',{nameNormalized:'Upper Body A'}],['nontext name',{name:5}],['empty items',{items:[]}],['null items',{items:null}],['nonarray items',{items:{}}],['sparse items',{items:Array(1)}],['null item',{items:[null]}],['extra item field',{items:[{...r.items[0],weight:5}]}],['missing exercise',{items:[{schemeId:b}]}],['missing scheme',{items:[{exerciseId:a}]}],['bad exercise',{items:[{exerciseId:'bad',schemeId:b}]}],['bad scheme',{items:[{exerciseId:a,schemeId:'bad'}]}],['duplicate exercise same scheme',{items:[...r.items,...r.items]}],['duplicate exercise different scheme',{items:[...r.items,{exerciseId:a,schemeId:c}]}]])rc(label,{...r,...patch},false);
+ rc('bad document ID',r,false,'bad');rc('null document',null,false);
+ sc('valid repeated routine',s,true);sc('all rest',{...s,monday:null,thursday:null},true);sc('all scheduled',Object.fromEntries(Object.entries(s).map(([k,v])=>[k,v===null?c:v])),true);
+ for(const k of Object.keys(s)){const d={...s};delete d[k];sc('missing '+k,d,false);}
+ for(const k of ['monday','tuesday','wednesday','thursday','friday','saturday','sunday'])sc('invalid '+k,{...s,[k]:'Rest Day'},false);
+ sc('extra field',{...s,extra:1},false);sc('wrong singleton ID',s,false,'other');sc('null document',null,false);sc('boolean day',{...s,monday:false},false);sc('numeric day',{...s,monday:5},false);sc('empty day',{...s,monday:''},false);
+ for(const [check,d] of [[rc,r],[sc,s]]){check('equal timestamps',{...d,updatedAt:t},true);for(const [label,patch] of [['plain timestamp',{createdAt:{seconds:100,nanoseconds:0}}],['null timestamp',{updatedAt:null}],['reversed timestamps',{updatedAt:new SyntheticTimestamp(99)}],['nanosecond order',{createdAt:new SyntheticTimestamp(100,2),updatedAt:new SyntheticTimestamp(100,1)}],['invalid nanoseconds',{updatedAt:new SyntheticTimestamp(101,1e9)}],['invalid seconds',{updatedAt:new SyntheticTimestamp(253402300800)}]])check(label,{...d,...patch},false);}
+ const key='n_upper%20body%20a',res={routineId:c};for(const [label,k,d,n,ok] of [['valid',key,res,r.name,true],['wrong key','n_wrong',res,r.name,false],['extra field',key,{...res,extra:1},r.name,false],['missing field',key,{},r.name,false],['invalid reference',key,{routineId:'bad'},r.name,false],['wrong name',key,res,'Lower Body A',false]])test('Reservation — '+label,()=>routineValidation.reservation(k,d,n).ok,ok);
+ return cases.map(c=>{try{return {label:c.label,passed:Object.is(c.fn(),c.expected)};}catch{return {label:c.label,passed:false};}});
+}
+$('run-routine-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=routineValidationTests();$('routine-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('routine-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+
 function boot(){connection();void prepareCache();void init();}
 if(location.pathname.startsWith('/simply-lift-v2/'))boot();else{$('login-status').textContent='Incorrect deployment path. Use /simply-lift-v2/.';$('cache-status').textContent='Cache registration blocked.';}
