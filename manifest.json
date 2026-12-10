@@ -1,0 +1,25 @@
+{
+  "id": "/simply-lift-v2/",
+  "name": "Simply Lift V2",
+  "short_name": "Simply Lift V2",
+  "description": "Less tracking. More lifting.",
+  "start_url": "/simply-lift-v2/",
+  "scope": "/simply-lift-v2/",
+  "display": "standalone",
+  "background_color": "#f5f7fb",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
