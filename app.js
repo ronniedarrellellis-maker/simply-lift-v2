@@ -164,5 +164,34 @@ function workingWeightValidationTests(){
 }
 $('run-weight-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=workingWeightValidationTests();$('weight-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('weight-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 
+// Phase 10C.2D.3F: structural checks only; no authorization decision or database access.
+const systemValidation=(()=>{
+ const exact=(o,keys)=>o!==null&&typeof o==='object'&&(Object.getPrototypeOf(o)===Object.prototype||Object.getPrototypeOf(o)===null)&&Reflect.ownKeys(o).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(o,k));
+ const fail=message=>({ok:false,message});
+ function timestamps(d,T){const valid=t=>typeof T==='function'&&t instanceof T&&Number.isInteger(t.seconds)&&t.seconds>=-62135596800&&t.seconds<=253402300799&&Number.isInteger(t.nanoseconds)&&t.nanoseconds>=0&&t.nanoseconds<1e9;return valid(d.createdAt)&&valid(d.updatedAt)&&(d.updatedAt.seconds>d.createdAt.seconds||(d.updatedAt.seconds===d.createdAt.seconds&&d.updatedAt.nanoseconds>=d.createdAt.nanoseconds));}
+ function zone(s){if(typeof s!=='string'||!(/^(?:UTC|[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+)$/.test(s))||s!==s.trim())return false;try{new Intl.DateTimeFormat('en-US',{timeZone:s});return true;}catch{return false;}}
+ function state(id,d,T){if(id!=='state'||!exact(d,['schemaVersion','timeZone','activeWeekStart','configurationRevision','initializationState','createdAt','updatedAt']))return fail('Invalid system fields or ID.');if(d.schemaVersion!==2||!zone(d.timeZone)||!workingWeightValidation.monday(d.activeWeekStart)||!Number.isSafeInteger(d.configurationRevision)||d.configurationRevision<0||!['initializing','ready'].includes(d.initializationState)||!timestamps(d,T))return fail('Invalid system values.');return {ok:true};}
+ function uid(s){return typeof s==='string'&&s.length>=1&&s.length<=128&&s===s.trim()&&!/[\/\u0000-\u001f\u007f-\u009f]/u.test(s)&&s!=='.'&&s!=='..'&&!/^__.*__$/.test(s)&&!/[\uD800-\uDFFF]/u.test(s);}
+ function authorization(id,d,T){if(!uid(id)||!exact(d,['enabled','initializationProfile','createdAt','updatedAt'])||typeof d.enabled!=='boolean'||!['personal','standard'].includes(d.initializationProfile)||!timestamps(d,T))return fail('Invalid authorization record.');return {ok:true};}
+ return Object.freeze({state,authorization,zone,uid});
+})();
+function systemValidationTests(){
+ class SyntheticTimestamp{constructor(seconds,nanoseconds=0){this.seconds=seconds;this.nanoseconds=nanoseconds;}}
+ const t=new SyntheticTimestamp(100),u=new SyntheticTimestamp(101),s={schemaVersion:2,timeZone:'America/New_York',activeWeekStart:'2026-12-07',configurationRevision:0,initializationState:'ready',createdAt:t,updatedAt:u},a={enabled:true,initializationProfile:'personal',createdAt:t,updatedAt:u},uid='SyntheticAuthUID1234567890123';
+ const cases=[],test=(label,fn,expected)=>cases.push({label,fn,expected}),sc=(label,d,ok,id='state')=>test('System — '+label,()=>systemValidation.state(id,d,SyntheticTimestamp).ok,ok),ac=(label,d,ok,id=uid)=>test('Authorization — '+label,()=>systemValidation.authorization(id,d,SyntheticTimestamp).ok,ok);
+ sc('valid ready state',s,true);sc('initializing state',{...s,initializationState:'initializing'},true);ac('enabled personal',a,true);ac('disabled personal',{...a,enabled:false},true);ac('enabled standard',{...a,initializationProfile:'standard'},true);ac('disabled standard',{...a,enabled:false,initializationProfile:'standard'},true);
+ for(const [base,check] of [[s,sc],[a,ac]]){for(const k of Object.keys(base)){const x={...base};delete x[k];check('missing '+k,x,false);}check('extra field',{...base,extra:1},false);check('null document',null,false);check('array document',[],false);check('equal timestamps',{...base,updatedAt:t},true);for(const [label,patch] of [['plain timestamp',{createdAt:{seconds:100,nanoseconds:0}}],['null timestamp',{updatedAt:null}],['reversed timestamps',{updatedAt:new SyntheticTimestamp(99)}],['nanosecond order',{createdAt:new SyntheticTimestamp(100,2),updatedAt:new SyntheticTimestamp(100,1)}],['invalid nanoseconds',{updatedAt:new SyntheticTimestamp(101,1e9)}],['invalid seconds',{updatedAt:new SyntheticTimestamp(253402300800)}]])check(label,{...base,...patch},false);}
+ sc('wrong singleton ID',s,false,'weekly');for(const x of [1,3,'2',null,true])sc('schemaVersion '+String(x),{...s,schemaVersion:x},false);
+ for(const x of ['UTC','America/Chicago','Europe/London','Asia/Kolkata','Pacific/Auckland','Etc/GMT+5'])sc('valid zone '+x,{...s,timeZone:x},true);
+ for(const x of ['',' America/New_York','America/New_York\n','Mars/Olympus','+05:00','EST',null,5])sc('invalid zone '+JSON.stringify(x),{...s,timeZone:x},false);
+ for(const x of ['2024-02-26','2025-12-29'])sc('valid week '+x,{...s,activeWeekStart:x},true);for(const x of ['2026-12-08','2023-02-29','2026-2-02','2026-12-07\n',null,20261207])sc('invalid week '+JSON.stringify(x),{...s,activeWeekStart:x},false);
+ for(const x of [1,Number.MAX_SAFE_INTEGER])sc('valid revision '+x,{...s,configurationRevision:x},true);for(const x of [-1,1.5,Number.MAX_SAFE_INTEGER+1,'0',null,true,NaN,Infinity])sc('invalid revision '+String(x),{...s,configurationRevision:x},false);
+ for(const x of ['Ready','pending','',null,true])sc('invalid initialization state '+String(x),{...s,initializationState:x},false);
+ for(const x of ['true',1,0,null])ac('invalid enabled '+String(x),{...a,enabled:x},false);for(const x of ['admin','Personal','',null,1])ac('invalid profile '+String(x),{...a,initializationProfile:x},false);
+ for(const x of ['A','A'.repeat(128),'custom_uid-1'])ac('valid UID '+x,a,true,x);for(const x of ['', 'A'.repeat(129),'a/b',' a','a\n','a\u0000b','.','..','__reserved__',null,1,'\uD800'])ac('invalid UID '+JSON.stringify(x),a,false,x);
+ return cases.map(c=>{try{return {label:c.label,passed:Object.is(c.fn(),c.expected)};}catch{return {label:c.label,passed:false};}});
+}
+$('run-system-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=systemValidationTests();$('system-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('system-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+
 function boot(){connection();void prepareCache();void init();}
 if(location.pathname.startsWith('/simply-lift-v2/'))boot();else{$('login-status').textContent='Incorrect deployment path. Use /simply-lift-v2/.';$('cache-status').textContent='Cache registration blocked.';}
