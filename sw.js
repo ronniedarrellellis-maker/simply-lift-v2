@@ -1,7 +1,7 @@
 'use strict';
-const CACHE='simply-lift-v2-shell-v0.10.7';
+const CACHE='simply-lift-v2-shell-v0.10.8';
 const SCOPE=new URL(self.registration.scope);
-const FILES=['./','./index.html','./styles.css?v=0.10.7','./app.js?v=0.10.7','./manifest.json','./icons/icon-192.png','./icons/icon-512.png','./icons/apple-touch-icon.png'].map(p=>new URL(p,SCOPE).href);
+const FILES=['./','./index.html','./styles.css?v=0.10.8','./app.js?v=0.10.8','./manifest.json','./icons/icon-192.png','./icons/icon-512.png','./icons/apple-touch-icon.png'].map(p=>new URL(p,SCOPE).href);
 self.addEventListener('install',e=>e.waitUntil((async()=>{if(SCOPE.pathname!=='/simply-lift-v2/')throw Error('Wrong scope');const c=await caches.open(CACHE);await c.addAll(FILES.map(p=>new Request(p,{cache:'reload'})));await self.skipWaiting();})()));
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k.startsWith('simply-lift-v2-shell-')&&k!==CACHE)await caches.delete(k);await self.clients.claim();})()));
 self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET')return;const sdk=u.origin==='https://www.gstatic.com'&&u.pathname.startsWith('/firebasejs/13.5.0/')&&u.pathname.endsWith('.js');const local=u.origin===SCOPE.origin&&u.pathname.startsWith(SCOPE.pathname);if(!sdk&&!local)return;if(local&&e.request.mode==='navigate'){e.respondWith((async()=>{try{return await fetch(e.request);}catch{return (await caches.open(CACHE)).match(new URL('index.html',SCOPE).href);}})());return;}if(sdk||FILES.includes(u.href))e.respondWith((async()=>{const c=await caches.open(CACHE);const hit=await c.match(e.request);if(hit)return hit;const r=await fetch(e.request);if(sdk&&r.ok&&r.type!=='opaque')await c.put(e.request,r.clone());return r;})());});

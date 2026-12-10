@@ -128,5 +128,41 @@ function routineValidationTests(){
 }
 $('run-routine-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=routineValidationTests();$('routine-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('routine-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 
+const workingWeightValidation=(()=>{
+ const days=Object.freeze(['monday','tuesday','wednesday','thursday','friday','saturday','sunday']);
+ const exact=(o,keys)=>o!==null&&typeof o==='object'&&(Object.getPrototypeOf(o)===Object.prototype||Object.getPrototypeOf(o)===null)&&Reflect.ownKeys(o).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(o,k));
+ const fail=message=>({ok:false,message});
+ function monday(s){if(typeof s!=='string'||s.length!==10||!/^\d{4}-\d{2}-\d{2}$/.test(s)||s.startsWith('0000'))return false;const d=new Date(s+'T00:00:00.000Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s&&d.getUTCDay()===1;}
+ function record(id,d,T){
+  if(!exact(d,['exerciseId','schemeId','workingWeight','weeklyIncrement','weekStart','requiredDays','metReps','createdAt','updatedAt']))return fail('Invalid working-weight fields.');
+  const pair=validation.pairId(d.exerciseId,d.schemeId);if(!pair.ok||pair.value!==id)return fail('Invalid pair identifier.');
+  if(!validation.storedWeight(d.workingWeight).ok||!validation.storedWeight(d.weeklyIncrement).ok)return fail('Invalid weight or increment.');
+  if(!monday(d.weekStart))return fail('Invalid Monday date.');
+  if(!Array.isArray(d.requiredDays)||d.requiredDays.length>7)return fail('Invalid required days.');
+  let previous=-1;for(let i=0;i<d.requiredDays.length;i++){const index=days.indexOf(d.requiredDays[i]);if(!Object.prototype.hasOwnProperty.call(d.requiredDays,i)||index<=previous)return fail('Required days must be unique and ordered.');previous=index;}
+  if(!exact(d.metReps,days)||!days.every(k=>typeof d.metReps[k]==='boolean'&&(!d.metReps[k]||d.requiredDays.includes(k))))return fail('Invalid weekday eligibility.');
+  const valid=t=>typeof T==='function'&&t instanceof T&&Number.isInteger(t.seconds)&&t.seconds>=-62135596800&&t.seconds<=253402300799&&Number.isInteger(t.nanoseconds)&&t.nanoseconds>=0&&t.nanoseconds<1e9;
+  if(!valid(d.createdAt)||!valid(d.updatedAt)||d.updatedAt.seconds<d.createdAt.seconds||(d.updatedAt.seconds===d.createdAt.seconds&&d.updatedAt.nanoseconds<d.createdAt.nanoseconds))return fail('Invalid timestamps.');
+  return {ok:true};
+ }
+ return Object.freeze({monday,record});
+})();
+function workingWeightValidationTests(){
+ class SyntheticTimestamp{constructor(seconds,nanoseconds=0){this.seconds=seconds;this.nanoseconds=nanoseconds;}}
+ const days=['monday','tuesday','wednesday','thursday','friday','saturday','sunday'],a='A'.repeat(20),b='B'.repeat(20),c='C'.repeat(20),id=a+'_'+b,t=new SyntheticTimestamp(100),u=new SyntheticTimestamp(101),m=Object.fromEntries(days.map(k=>[k,false])),d={exerciseId:a,schemeId:b,workingWeight:155,weeklyIncrement:5,weekStart:'2026-12-07',requiredDays:['monday','thursday'],metReps:m,createdAt:t,updatedAt:u};
+ const cases=[],test=(label,fn,expected)=>cases.push({label,fn,expected}),check=(label,x,ok,key=id)=>test(label,()=>workingWeightValidation.record(key,x,SyntheticTimestamp).ok,ok);
+ check('valid unchecked pair',d,true);check('one required day checked',{...d,metReps:{...m,monday:true}},true);check('all required days checked',{...d,metReps:{...m,monday:true,thursday:true}},true);check('unused pair',{...d,requiredDays:[]},true);check('all seven required',{...d,requiredDays:days,metReps:Object.fromEntries(days.map(k=>[k,true]))},true);check('different scheme independent pair',{...d,schemeId:c},true,a+'_'+c);
+ for(const k of Object.keys(d)){const x={...d};delete x[k];check('missing '+k,x,false);}
+ check('extra field',{...d,extra:1},false);check('null document',null,false);check('wrong pair ID',d,false,b+'_'+a);check('bad exercise',{...d,exerciseId:'bad'},false);check('bad scheme',{...d,schemeId:'bad'},false);check('wrong exercise owner',{...d,exerciseId:c},false);check('wrong scheme owner',{...d,schemeId:c},false);
+ for(const k of ['workingWeight','weeklyIncrement']){for(const x of [0,10000])check(k+' accepts '+x,{...d,[k]:x},true);for(const x of [-5,2.5,7,10005,'5',null,true,NaN,Infinity])check(k+' rejects '+String(x),{...d,[k]:x},false);}
+ for(const [x,ok] of [['2026-12-07',true],['2024-02-26',true],['2024-03-04',true],['2025-12-29',true],['0001-01-01',true],['9999-12-27',true],['2026-12-08',false],['2026-12-06',false],['2023-02-29',false],['2024-02-30',false],['2026-13-01',false],['2026-00-01',false],['2026-12-00',false],['2026-2-02',false],['2026-12-07\n',false],['0000-01-03',false],['2026-12-07T00:00:00Z',false],[null,false],[20261207,false]])check('weekStart '+JSON.stringify(x),{...d,weekStart:x},ok);
+ for(const [label,x] of [['null',null],['string','monday'],['duplicate',['monday','monday']],['out of order',['thursday','monday']],['unknown',['holiday']],['uppercase',['Monday']],['sparse',Array(1)],['too many',[...days,'monday']],['null entry',[null]]])check('requiredDays '+label,{...d,requiredDays:x},false);
+ for(const k of days){const x={...m};delete x[k];check('missing eligibility '+k,{...d,metReps:x},false);check('nonboolean eligibility '+k,{...d,metReps:{...m,[k]:1}},false);if(!d.requiredDays.includes(k))check('nonrequired true '+k,{...d,metReps:{...m,[k]:true}},false);}
+ check('extra eligibility',{...d,metReps:{...m,holiday:false}},false);check('null eligibility',{...d,metReps:null},false);check('array eligibility',{...d,metReps:days.map(()=>false)},false);check('unused pair checked',{...d,requiredDays:[],metReps:{...m,monday:true}},false);check('string boolean',{...d,metReps:{...m,monday:'true'}},false);
+ check('equal timestamps',{...d,updatedAt:t},true);for(const [label,patch] of [['plain timestamp',{createdAt:{seconds:100,nanoseconds:0}}],['null timestamp',{updatedAt:null}],['reversed timestamps',{updatedAt:new SyntheticTimestamp(99)}],['nanosecond order',{createdAt:new SyntheticTimestamp(100,2),updatedAt:new SyntheticTimestamp(100,1)}],['invalid nanoseconds',{updatedAt:new SyntheticTimestamp(101,1e9)}],['invalid seconds',{updatedAt:new SyntheticTimestamp(253402300800)}]])check(label,{...d,...patch},false);
+ return cases.map(c=>{try{return {label:c.label,passed:Object.is(c.fn(),c.expected)};}catch{return {label:c.label,passed:false};}});
+}
+$('run-weight-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=workingWeightValidationTests();$('weight-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('weight-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+
 function boot(){connection();void prepareCache();void init();}
 if(location.pathname.startsWith('/simply-lift-v2/'))boot();else{$('login-status').textContent='Incorrect deployment path. Use /simply-lift-v2/.';$('cache-status').textContent='Cache registration blocked.';}
