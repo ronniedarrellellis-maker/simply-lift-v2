@@ -4,7 +4,7 @@ const config={apiKey:'AIzaSyBUB9eVwqBjgqZmSsGolDwUsBwMSjuDJ7U',authDomain:'simpl
 const tabs=[...document.querySelectorAll('nav button')];
 let auth,sdk,busy=false,starting=false,unsubscribe;
 function page(name){for(const t of tabs){const active=t.dataset.page===name;$(t.dataset.page).hidden=!active;if(active)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');}window.scrollTo(0,0);}
-function render(user){$('login').hidden=!!user;document.querySelector('nav').hidden=!user;$('account-email').textContent=user?.email||'';$('firebase-status').textContent='Not verified in this session.';if(user){$('password').value='';page('workout');}else for(const t of tabs)$(t.dataset.page).hidden=true;}
+function render(user){$('login').hidden=!!user;$('main-navigation').hidden=!user;$('account-email').textContent=user?.email||'';$('firebase-status').textContent='Not verified in this session.';if(user){$('password').value='';page('workout');}else for(const t of tabs)$(t.dataset.page).hidden=true;}
 function controls(){ $('sign-in').disabled=$('forgot-password').disabled=!auth||busy||!navigator.onLine; }
 function connection(){ $('connection-status').textContent=navigator.onLine?'Network available':'Offline — server operations unavailable';controls(); }
 for(const event of ['online','offline'])window.addEventListener(event,connection);
