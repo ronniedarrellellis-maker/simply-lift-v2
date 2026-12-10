@@ -193,5 +193,85 @@ function systemValidationTests(){
 }
 $('run-system-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=systemValidationTests();$('system-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('system-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
 
+// Phase 3G: pure audit of a complete, single-account, ready-state snapshot.
+const relationshipValidation=(()=>{
+ const days=['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];
+ const kinds=['exercises','exerciseNames','schemes','schemeNames','routines','routineNames','schedules','workingWeights','system','authorizedUsers'];
+ const plain=o=>o!==null&&typeof o==='object'&&(Object.getPrototypeOf(o)===Object.prototype||Object.getPrototypeOf(o)===null);
+ function audit(s,uid,T){
+  const errors=[],pending=[],err=(code,path)=>errors.push({code,path});
+  const result=()=>({ok:!errors.length,ready:!errors.length&&!pending.length,errors,pending});
+  if(!systemValidation.uid(uid)||!plain(s)||Reflect.ownKeys(s).length!==kinds.length||!kinds.every(k=>Object.hasOwn(s,k)&&plain(s[k]))){err('snapshot','root');return result();}
+  const maps=Object.fromEntries(kinds.map(k=>[k,new Map(Object.entries(s[k]))]));
+  const {exercises:e,schemes:h,routines:r,workingWeights:w,schedules:q,system:y,authorizedUsers:a}=maps;
+  if(y.size!==1||!y.has('state'))err('system-singleton','system');
+  if(q.size!==1||!q.has('weekly'))err('schedule-singleton','schedules');
+  if(a.size!==1||!a.has(uid))err('authorization-scope','authorizedUsers');
+  for(const [k,m] of Object.entries(maps))for(const [id,d] of m){let ok=true;
+   if(k==='exercises'||k==='schemes')ok=libraryValidation.record(k==='exercises'?'exercise':'scheme',id,d,T).ok;
+   else if(k==='routines')ok=routineValidation.record(id,d,T).ok;
+   else if(k==='workingWeights')ok=workingWeightValidation.record(id,d,T).ok;
+   else if(k==='schedules')ok=routineValidation.schedule(id,d,T).ok;
+   else if(k==='system')ok=systemValidation.state(id,d,T).ok;
+   else if(k==='authorizedUsers')ok=systemValidation.authorization(id,d,T).ok;
+   else {const field={exerciseNames:'exerciseId',schemeNames:'schemeId',routineNames:'routineId'}[k];ok=plain(d)&&Reflect.ownKeys(d).length===1&&Object.hasOwn(d,field)&&validation.id(d[field]).ok;}
+   if(!ok)err('structure',k+'/'+id);
+  }
+  if(errors.length)return result();
+  const state=y.get('state'),schedule=q.get('weekly');
+  if(state.initializationState!=='ready'){err('not-ready','system/state');return result();}
+  if(!a.get(uid).enabled)pending.push({code:'disabled',path:'authorizedUsers/'+uid});
+  for(const [kind,docs,names,field] of [['exercise',e,maps.exerciseNames,'exerciseId'],['scheme',h,maps.schemeNames,'schemeId'],['routine',r,maps.routineNames,'routineId']]){
+   for(const [id,d] of docs){const key=validation.reservation(d.name).value;if(names.get(key)?.[field]!==id)err('missing-or-wrong-reservation',kind+'/'+id);}
+   for(const [key,d] of names){const target=docs.get(d[field]);if(!target||validation.reservation(target.name).value!==key)err('orphan-or-wrong-reservation',kind+'Names/'+key);}
+  }
+  const er=new Map([...e.keys()].map(id=>[id,new Set()])),hr=new Map([...h.keys()].map(id=>[id,new Set()])),ew=new Map([...e.keys()].map(id=>[id,new Set()])),hw=new Map([...h.keys()].map(id=>[id,new Set()])),required=new Map([...w.keys()].map(id=>[id,new Set()]));
+  for(const [id,d] of r)for(const item of d.items){const p=validation.pairId(item.exerciseId,item.schemeId).value;if(!e.has(item.exerciseId))err('missing-exercise','routines/'+id);else er.get(item.exerciseId).add(id);if(!h.has(item.schemeId))err('missing-scheme','routines/'+id);else hr.get(item.schemeId).add(id);if(!w.has(p))err('missing-pair','routines/'+id);}
+  for(const day of days){const id=schedule[day];if(id===null)continue;if(!r.has(id)){err('missing-scheduled-routine','schedules/'+day);continue;}for(const item of r.get(id).items)required.get(validation.pairId(item.exerciseId,item.schemeId).value)?.add(day);}
+  for(const [id,d] of w){if(!e.has(d.exerciseId))err('orphan-pair-exercise','workingWeights/'+id);else ew.get(d.exerciseId).add(id);if(!h.has(d.schemeId))err('orphan-pair-scheme','workingWeights/'+id);else hw.get(d.schemeId).add(id);
+   if(d.weekStart>state.activeWeekStart)err('future-pair-week','workingWeights/'+id);
+   else if(d.weekStart<state.activeWeekStart)pending.push({code:'prior-week',path:'workingWeights/'+id});
+   else if(JSON.stringify(d.requiredDays)!==JSON.stringify(days.filter(day=>required.get(id).has(day))))err('required-days','workingWeights/'+id);
+  }
+  const same=(arr,set)=>arr.length===set.size&&arr.every(x=>set.has(x));
+  for(const [docs,rr,ww,kind] of [[e,er,ew,'exercises'],[h,hr,hw,'schemes']])for(const [id,d] of docs){if(!same(d.routineIds,rr.get(id)))err('routine-reverse',kind+'/'+id);if(!same(d.workingWeightIds,ww.get(id)))err('pair-reverse',kind+'/'+id);}
+  return result();
+ }
+ function deletion(s,uid,T,kind,id){const a=audit(s,uid,T);if(!a.ready)return {ok:false,reason:'Snapshot not ready'};if(!['exercises','schemes','routines','workingWeights'].includes(kind)||!Object.hasOwn(s[kind],id))return {ok:false,reason:'Invalid target'};const d=s[kind][id];let blocked;
+  if(kind==='exercises'||kind==='schemes')blocked=d.routineIds.length||d.workingWeightIds.length;
+  else if(kind==='routines')blocked=days.some(day=>s.schedules.weekly[day]===id);
+  else blocked=Object.values(s.routines).some(r=>r.items.some(i=>i.exerciseId===d.exerciseId&&i.schemeId===d.schemeId))||d.requiredDays.length||days.some(day=>d.metReps[day]);
+  return {ok:!blocked,reason:blocked?'Referenced record':'No dependencies in supplied snapshot'};
+ }
+ return Object.freeze({audit,deletion});
+})();
+function relationshipValidationTests(){
+ class T{constructor(seconds=100,nanoseconds=0){this.seconds=seconds;this.nanoseconds=nanoseconds;}}
+ const A='A'.repeat(20),B='B'.repeat(20),C='C'.repeat(20),D='D'.repeat(20),P=A+'_'+B,U='SyntheticUID',days=['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];
+ function fixture(){const t={createdAt:new T(),updatedAt:new T()},n=(name)=>({name,nameNormalized:name.toLowerCase()}),refs={routineIds:[C],workingWeightIds:[P]};return {exercises:{[A]:{...t,...n('Bench'),...refs,routineIds:[C],workingWeightIds:[P],defaultWeight:155,defaultIncrement:5}},exerciseNames:{n_bench:{exerciseId:A}},schemes:{[B]:{...t,...n('Strength'),...refs,routineIds:[C],workingWeightIds:[P],setsReps:'4 x 6'}},schemeNames:{n_strength:{schemeId:B}},routines:{[C]:{...t,...n('Upper'),items:[{exerciseId:A,schemeId:B}]}},routineNames:{n_upper:{routineId:C}},schedules:{weekly:{...t,...Object.fromEntries(days.map(d=>[d,d==='monday'||d==='thursday'?C:null]))}},workingWeights:{[P]:{...t,exerciseId:A,schemeId:B,workingWeight:155,weeklyIncrement:5,weekStart:'2026-12-07',requiredDays:['monday','thursday'],metReps:Object.fromEntries(days.map(d=>[d,false]))}},system:{state:{...t,schemaVersion:2,timeZone:'America/New_York',activeWeekStart:'2026-12-07',configurationRevision:0,initializationState:'ready'}},authorizedUsers:{[U]:{...t,enabled:true,initializationProfile:'personal'}}};}
+ const results=[];function test(label,fn){try{results.push({label,passed:fn()===true});}catch{results.push({label,passed:false});}}
+ const audit=s=>relationshipValidation.audit(s,U,T),bad=(label,mut,code)=>test(label,()=>{const s=fixture();mut(s);return audit(s).errors.some(e=>e.code===code);});
+ test('Complete consistent snapshot',()=>audit(fixture()).ready);
+ for(const k of Object.keys(fixture()))bad('Missing collection '+k,s=>delete s[k],'snapshot');
+ for(const [k,id] of [['exercises',A],['schemes',B],['routines',C],['workingWeights',P],['system','state'],['schedules','weekly'],['authorizedUsers',U],['exerciseNames','n_bench'],['schemeNames','n_strength'],['routineNames','n_upper']])bad('Malformed '+k,s=>s[k][id].extra=true,'structure');
+ for(const [k,key,field] of [['exerciseNames','n_bench','exerciseId'],['schemeNames','n_strength','schemeId'],['routineNames','n_upper','routineId']]){bad('Missing '+k,s=>delete s[k][key],'missing-or-wrong-reservation');bad('Wrong target '+k,s=>s[k][key][field]=D,'orphan-or-wrong-reservation');bad('Extra reservation '+k,s=>s[k].n_wrong={...s[k][key]},'orphan-or-wrong-reservation');}
+ bad('Missing exercise',s=>delete s.exercises[A],'missing-exercise');bad('Missing scheme',s=>delete s.schemes[B],'missing-scheme');bad('Missing pair',s=>delete s.workingWeights[P],'missing-pair');bad('Missing scheduled routine',s=>s.schedules.weekly.monday=D,'missing-scheduled-routine');bad('Orphan exercise pair',s=>delete s.exercises[A],'orphan-pair-exercise');bad('Orphan scheme pair',s=>delete s.schemes[B],'orphan-pair-scheme');
+ for(const [k,id] of [['exercises',A],['schemes',B]]){bad('Missing routine reverse '+k,s=>s[k][id].routineIds=[],'routine-reverse');bad('Extra routine reverse '+k,s=>s[k][id].routineIds.push(D),'routine-reverse');bad('Missing pair reverse '+k,s=>s[k][id].workingWeightIds=[],'pair-reverse');bad('Extra pair reverse '+k,s=>s[k][id].workingWeightIds.push(k==='exercises'?A+'_'+D:D+'_'+B),'pair-reverse');}
+ bad('Required day missing',s=>s.workingWeights[P].requiredDays=['monday'],'required-days');bad('Required day extra',s=>s.workingWeights[P].requiredDays.push('sunday'),'required-days');bad('Future pair week',s=>s.workingWeights[P].weekStart='2026-12-14','future-pair-week');bad('Missing state',s=>delete s.system.state,'system-singleton');bad('Missing schedule',s=>delete s.schedules.weekly,'schedule-singleton');bad('Missing authorization',s=>delete s.authorizedUsers[U],'authorization-scope');bad('Other account authorization',s=>s.authorizedUsers.Other=s.authorizedUsers[U],'authorization-scope');bad('Initializing state',s=>s.system.state.initializationState='initializing','not-ready');
+ test('Prior week is pending, not corruption',()=>{const s=fixture();s.workingWeights[P].weekStart='2026-11-30';s.workingWeights[P].requiredDays=['tuesday'];const a=audit(s);return a.ok&&!a.ready&&a.pending.some(p=>p.code==='prior-week');});
+ test('Disabled authorization blocks readiness',()=>{const s=fixture();s.authorizedUsers[U].enabled=false;return audit(s).ok&&!audit(s).ready;});
+ const del=(s,k,id)=>relationshipValidation.deletion(s,U,T,k,id).ok;
+ for(const [k,id] of [['exercises',A],['schemes',B],['routines',C],['workingWeights',P]])test('Block referenced '+k,()=>!del(fixture(),k,id));
+ function unschedule(s){s.schedules.weekly.monday=null;s.schedules.weekly.thursday=null;s.workingWeights[P].requiredDays=[];return s;}
+ test('Unscheduled routine deletable',()=>del(unschedule(fixture()),'routines',C));test('Unscheduled routine still protects pair',()=>!del(unschedule(fixture()),'workingWeights',P));
+ function unused(){const s=unschedule(fixture());delete s.routines[C];delete s.routineNames.n_upper;s.exercises[A].routineIds=[];s.schemes[B].routineIds=[];return s;}
+ test('Unused pair retained and valid',()=>audit(unused()).ready);test('Unused pair deletable',()=>del(unused(),'workingWeights',P));test('Unused pair protects exercise',()=>!del(unused(),'exercises',A));test('Unused pair protects scheme',()=>!del(unused(),'schemes',B));
+ test('Unused exercise and scheme deletable after pair removed',()=>{const s=unused();delete s.workingWeights[P];s.exercises[A].workingWeightIds=[];s.schemes[B].workingWeightIds=[];return del(s,'exercises',A)&&del(s,'schemes',B);});
+ test('Empty standard account valid',()=>{const s=unused();for(const k of ['exercises','exerciseNames','schemes','schemeNames','workingWeights'])s[k]={};s.authorizedUsers[U].initializationProfile='standard';return audit(s).ready;});
+ test('No deletion with pending prior week',()=>{const s=unused();s.workingWeights[P].weekStart='2026-11-30';return !del(s,'workingWeights',P);});test('No deletion with invalid snapshot',()=>{const s=unused();delete s.exerciseNames.n_bench;return !del(s,'workingWeights',P);});test('No singleton deletion',()=>!del(fixture(),'system','state'));test('No missing target deletion',()=>!del(fixture(),'routines',D));
+ return results;
+}
+$('run-relationship-validation').addEventListener('click',()=>{if(!auth?.currentUser)return;const results=relationshipValidationTests();$('relationship-validation-results').replaceChildren(...results.map(r=>{const li=document.createElement('li');li.textContent=(r.passed?'PASS: ':'FAIL: ')+r.label;return li;}));$('relationship-validation-summary').textContent=results.filter(r=>r.passed).length+' of '+results.length+' tests passed.';});
+
 function boot(){connection();void prepareCache();void init();}
 if(location.pathname.startsWith('/simply-lift-v2/'))boot();else{$('login-status').textContent='Incorrect deployment path. Use /simply-lift-v2/.';$('cache-status').textContent='Cache registration blocked.';}
