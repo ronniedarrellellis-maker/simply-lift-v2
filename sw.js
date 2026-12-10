@@ -1,5 +1,5 @@
 'use strict';
-const CACHE='simply-lift-v2-shell-v0.10.2';
+const CACHE='simply-lift-v2-shell-v0.10.3';
 const SCOPE=new URL(self.registration.scope);
 const FILES=['./','./index.html','./styles.css','./app.js','./manifest.json','./icons/icon-192.png','./icons/icon-512.png','./icons/apple-touch-icon.png'].map(p=>new URL(p,SCOPE).href);
 self.addEventListener('install',e=>e.waitUntil((async()=>{if(SCOPE.pathname!=='/simply-lift-v2/')throw Error('Wrong scope');const c=await caches.open(CACHE);await c.addAll(FILES.map(p=>new Request(p,{cache:'reload'})));await self.skipWaiting();})()));
